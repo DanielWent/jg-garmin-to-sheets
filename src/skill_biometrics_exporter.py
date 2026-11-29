@@ -23,7 +23,9 @@ USERS = [
     {
         "label": "Daniel",
         "prefix": "drw_",
-        "source_folder_env": "DRIVE_FOLDER_ID",
+        "source_folder_id": os.getenv(
+            "DRW_SOURCE_FOLDER_ID", "1I6FkzRilTBm0zYHTzOqRwuzbJlsPxEo1"
+        ),
         "output_folder_id": os.getenv(
             "DRW_OUTPUT_FOLDER_ID", "1rcyfE_q64FVBQce_FDmAseuayfDs_RzL"
         ),
@@ -42,7 +44,9 @@ USERS = [
     {
         "label": "April",
         "prefix": "aflw_",
-        "source_folder_env": "USER2_DRIVE_FOLDER_ID",
+        "source_folder_id": os.getenv(
+            "AFLW_SOURCE_FOLDER_ID", "1OANAnD07A2mDXLckIYZZvqlG4aWrA39H"
+        ),
         "output_folder_id": os.getenv(
             "AFLW_OUTPUT_FOLDER_ID", "1qOmgohljP-vLVzsyPNver0Ky6neQg0vW"
         ),
@@ -51,6 +55,38 @@ USERS = [
         # Add any non-Garmin clinic BP readings here using the same format as Daniel's above.
         "baseline_bp_rows": [],
     },
+]
+
+BIOMETRICS_COLUMNS = [
+    "Date (YYYY-MM-DD)",
+    "Weight (kg)",
+    "Body Fat (%)",
+    "Visceral Fat Rating",
+    "Pulse Wave Velocity (m/s)",
+    "Vascular Age (years)",
+    "Nerve Health Score",
+    "ECG Rhythm Status",
+    "Non-Sinus ECG Days (count)",
+    "Overnight Resting Heart Rate (bpm)",
+    "Overnight HRV RMSSD (ms)",
+    "Garmin HRV Status",
+    "Morning Training Readiness (0-100)",
+    "Sleep Start Time",
+    "Sleep End Time",
+    "Total Sleep Duration (min)",
+    "Deep Sleep Duration (min)",
+    "REM Sleep Duration (min)",
+    "Awake Time During Sleep (min)",
+    "Garmin Sleep Score (0-100)",
+    "Overnight Average SpO2 (%)",
+    "Overnight Respiration Rate (breaths/min)",
+    "Daily Average Stress Score (0-100)",
+    "Daily Min Body Battery (0-100)",
+    "Daily Max Body Battery (0-100)",
+    "Daily Steps (count)",
+    "Daily Active Calories (kcal)",
+    "VO2 Max (ml/kg/min)",
+    "Running Distance (km)",
 ]
 
 AFIB_STATUS_MAP = {
@@ -187,6 +223,43 @@ def last_non_null(series: pd.Series):
     return valid.iloc[-1] if not valid.empty else np.nan
 
 
+def summarise_weekly_ecg_status(series: pd.Series):
+    """Return 'Sinus Rhythm' if all weekly scans were sinus, else distinct non-sinus labels."""
+    valid = series.dropna()
+    if valid.empty:
+        return np.nan
+    non_sinus = [v for v in valid if v != "Sinus Rhythm"]
+    if not non_sinus:
+        return "Sinus Rhythm"
+    unique_non_sinus = list(dict.fromkeys(non_sinus))
+    return "; ".join(unique_non_sinus)
+
+
+def mean_clock_time(series: pd.Series, pivot_hour: int = 12):
+    """Compute circular mean of 'HH:MM' strings, handling overnight midnight wrap-around."""
+    minutes_list = []
+    for val in series.dropna():
+        s = str(val).strip()
+        if ":" not in s:
+            continue
+        parts = s.split(":")
+        try:
+            hours = int(float(parts[0]))
+            mins = int(float(parts[1]))
+            total_mins = hours * 60 + mins
+            if hours < pivot_hour:
+                total_mins += 24 * 60
+            minutes_list.append(total_mins)
+        except (ValueError, IndexError):
+            continue
+
+    if not minutes_list:
+        return np.nan
+    avg_mins = int(round(float(np.mean(minutes_list)))) % (24 * 60)
+    hours, mins = divmod(avg_mins, 60)
+    return f"{hours:02d}:{mins:02d}"
+
+
 def round_columns(
     df: pd.DataFrame, int_cols: List[str], dp1_cols: List[str], dp2_cols: List[str]
 ) -> pd.DataFrame:
@@ -201,6 +274,76 @@ def round_columns(
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce").round(2)
     return df
+
+
+def format_biometrics_table(df: pd.DataFrame) -> pd.DataFrame:
+    """Apply uniform rounding and column naming so weekly and daily tables match identically."""
+    df = round_columns(
+        df,
+        int_cols=[
+            "non_sinus_days",
+            "sleep_min",
+            "deep_min",
+            "rem_min",
+            "awake_min",
+            "steps",
+            "active_kcal",
+        ],
+        dp1_cols=[
+            "body_fat_pct",
+            "visceral_fat",
+            "vascular_age_yr",
+            "nerve_health",
+            "rhr_bpm",
+            "hrv_ms",
+            "readiness",
+            "spo2_pct",
+            "resp_brpm",
+            "sleep_score",
+            "stress_avg",
+            "bb_min",
+            "bb_max",
+            "vo2max",
+        ],
+        dp2_cols=["weight_kg", "pwv_ms", "run_km"],
+    )
+
+    rename_map = {
+        "date": "Date (YYYY-MM-DD)",
+        "weight_kg": "Weight (kg)",
+        "body_fat_pct": "Body Fat (%)",
+        "visceral_fat": "Visceral Fat Rating",
+        "pwv_ms": "Pulse Wave Velocity (m/s)",
+        "vascular_age_yr": "Vascular Age (years)",
+        "nerve_health": "Nerve Health Score",
+        "afib_status": "ECG Rhythm Status",
+        "non_sinus_days": "Non-Sinus ECG Days (count)",
+        "rhr_bpm": "Overnight Resting Heart Rate (bpm)",
+        "hrv_ms": "Overnight HRV RMSSD (ms)",
+        "hrv_status": "Garmin HRV Status",
+        "readiness": "Morning Training Readiness (0-100)",
+        "sleep_start": "Sleep Start Time",
+        "sleep_end": "Sleep End Time",
+        "sleep_min": "Total Sleep Duration (min)",
+        "deep_min": "Deep Sleep Duration (min)",
+        "rem_min": "REM Sleep Duration (min)",
+        "awake_min": "Awake Time During Sleep (min)",
+        "sleep_score": "Garmin Sleep Score (0-100)",
+        "spo2_pct": "Overnight Average SpO2 (%)",
+        "resp_brpm": "Overnight Respiration Rate (breaths/min)",
+        "stress_avg": "Daily Average Stress Score (0-100)",
+        "bb_min": "Daily Min Body Battery (0-100)",
+        "bb_max": "Daily Max Body Battery (0-100)",
+        "steps": "Daily Steps (count)",
+        "active_kcal": "Daily Active Calories (kcal)",
+        "vo2max": "VO2 Max (ml/kg/min)",
+        "run_km": "Running Distance (km)",
+    }
+    df = df.rename(columns=rename_map)
+    for col in BIOMETRICS_COLUMNS:
+        if col not in df.columns:
+            df[col] = np.nan
+    return df[BIOMETRICS_COLUMNS]
 
 
 # ---------------------------------------------------------------------------
@@ -341,36 +484,12 @@ def prepare_withings_daily(df_withings_raw: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 def build_biometrics_weekly_summary(df_daily: pd.DataFrame) -> pd.DataFrame:
     """File A: Multi-year ISO-week (Monday-start) physiological & body composition summary."""
-    target_cols = [
-        "Week Start Date (YYYY-MM-DD)",
-        "Weight (kg)",
-        "Body Fat (%)",
-        "Visceral Fat Rating",
-        "Pulse Wave Velocity (m/s)",
-        "Vascular Age (years)",
-        "Nerve Health Score",
-        "Non-Sinus ECG Days (count)",
-        "Overnight Resting Heart Rate (bpm)",
-        "Overnight HRV RMSSD (ms)",
-        "Garmin HRV Status",
-        "Overnight Average SpO2 (%)",
-        "Overnight Respiration Rate (breaths/min)",
-        "Total Sleep Duration (min)",
-        "Deep Sleep Duration (min)",
-        "REM Sleep Duration (min)",
-        "Garmin Sleep Score (0-100)",
-        "Daily Average Steps (count)",
-        "Daily Average Stress Score (0-100)",
-        "VO2 Max (ml/kg/min)",
-        "Weekly Running Distance (km)",
-        "Daily Average Active Calories (kcal)",
-    ]
     if df_daily.empty:
-        return pd.DataFrame(columns=target_cols)
+        return pd.DataFrame(columns=BIOMETRICS_COLUMNS)
 
     df = df_daily.copy()
     dt = pd.to_datetime(df["date"])
-    df["week_start"] = (dt - pd.to_timedelta(dt.dt.weekday, unit="D")).dt.strftime(
+    df["date"] = (dt - pd.to_timedelta(dt.dt.weekday, unit="D")).dt.strftime(
         "%Y-%m-%d"
     )
     df = df.sort_values("date")
@@ -381,7 +500,7 @@ def build_biometrics_weekly_summary(df_daily: pd.DataFrame) -> pd.DataFrame:
     )
 
     weekly = (
-        df.groupby("week_start", as_index=False)
+        df.groupby("date", as_index=False)
         .agg(
             weight_kg=("weight_kg", "mean"),
             body_fat_pct=("body_fat_pct", "mean"),
@@ -389,114 +508,42 @@ def build_biometrics_weekly_summary(df_daily: pd.DataFrame) -> pd.DataFrame:
             pwv_ms=("pwv_ms", "mean"),
             vascular_age_yr=("vascular_age_yr", "mean"),
             nerve_health=("nerve_health", "mean"),
+            afib_status=("afib_status", summarise_weekly_ecg_status),
             non_sinus_days=("_non_sinus", lambda s: s.sum(min_count=1)),
             rhr_bpm=("rhr_bpm", "mean"),
             hrv_ms=("hrv_ms", "mean"),
             hrv_status=("hrv_status", last_non_null),
-            spo2_pct=("spo2_pct", "mean"),
-            resp_brpm=("resp_brpm", "mean"),
+            readiness=("readiness", "mean"),
+            sleep_start=("sleep_start", lambda s: mean_clock_time(s, pivot_hour=12)),
+            sleep_end=("sleep_end", lambda s: mean_clock_time(s, pivot_hour=4)),
             sleep_min=("sleep_min", "mean"),
             deep_min=("deep_min", "mean"),
             rem_min=("rem_min", "mean"),
+            awake_min=("awake_min", "mean"),
             sleep_score=("sleep_score", "mean"),
-            steps_avg=("steps", "mean"),
+            spo2_pct=("spo2_pct", "mean"),
+            resp_brpm=("resp_brpm", "mean"),
             stress_avg=("stress_avg", "mean"),
+            bb_min=("bb_min", "mean"),
+            bb_max=("bb_max", "mean"),
+            steps=("steps", "mean"),
+            active_kcal=("active_kcal", "mean"),
             vo2max=("vo2max", last_non_null),
             run_km=("run_km", lambda s: s.sum(min_count=1)),
-            active_kcal_avg=("active_kcal", "mean"),
         )
-        .sort_values("week_start", ascending=False)
+        .sort_values("date", ascending=False)
         .reset_index(drop=True)
     )
 
-    weekly = round_columns(
-        weekly,
-        int_cols=[
-            "non_sinus_days",
-            "sleep_min",
-            "deep_min",
-            "rem_min",
-            "steps_avg",
-            "active_kcal_avg",
-        ],
-        dp1_cols=[
-            "body_fat_pct",
-            "visceral_fat",
-            "vascular_age_yr",
-            "nerve_health",
-            "rhr_bpm",
-            "hrv_ms",
-            "spo2_pct",
-            "resp_brpm",
-            "sleep_score",
-            "stress_avg",
-            "vo2max",
-            "run_km",
-        ],
-        dp2_cols=["weight_kg", "pwv_ms"],
-    )
-
-    rename_map = {
-        "week_start": "Week Start Date (YYYY-MM-DD)",
-        "weight_kg": "Weight (kg)",
-        "body_fat_pct": "Body Fat (%)",
-        "visceral_fat": "Visceral Fat Rating",
-        "pwv_ms": "Pulse Wave Velocity (m/s)",
-        "vascular_age_yr": "Vascular Age (years)",
-        "nerve_health": "Nerve Health Score",
-        "non_sinus_days": "Non-Sinus ECG Days (count)",
-        "rhr_bpm": "Overnight Resting Heart Rate (bpm)",
-        "hrv_ms": "Overnight HRV RMSSD (ms)",
-        "hrv_status": "Garmin HRV Status",
-        "spo2_pct": "Overnight Average SpO2 (%)",
-        "resp_brpm": "Overnight Respiration Rate (breaths/min)",
-        "sleep_min": "Total Sleep Duration (min)",
-        "deep_min": "Deep Sleep Duration (min)",
-        "rem_min": "REM Sleep Duration (min)",
-        "sleep_score": "Garmin Sleep Score (0-100)",
-        "steps_avg": "Daily Average Steps (count)",
-        "stress_avg": "Daily Average Stress Score (0-100)",
-        "vo2max": "VO2 Max (ml/kg/min)",
-        "run_km": "Weekly Running Distance (km)",
-        "active_kcal_avg": "Daily Average Active Calories (kcal)",
-    }
-    weekly = weekly.rename(columns=rename_map)
-    return weekly[target_cols]
+    return format_biometrics_table(weekly)
 
 
 def build_biometrics_daily_recent(
     df_daily: pd.DataFrame, window_days: int = RECENT_DAILY_WINDOW_DAYS
 ) -> pd.DataFrame:
     """File B: Rolling recent daily Garmin + Withings readings (default last 60 calendar days)."""
-    target_cols = [
-        "Date (YYYY-MM-DD)",
-        "Weight (kg)",
-        "Body Fat (%)",
-        "Visceral Fat Rating",
-        "Pulse Wave Velocity (m/s)",
-        "Vascular Age (years)",
-        "Nerve Health Score",
-        "ECG Rhythm Status",
-        "Overnight Resting Heart Rate (bpm)",
-        "Overnight HRV RMSSD (ms)",
-        "Garmin HRV Status",
-        "Morning Training Readiness (0-100)",
-        "Sleep Start Time",
-        "Sleep End Time",
-        "Total Sleep Duration (min)",
-        "Deep Sleep Duration (min)",
-        "REM Sleep Duration (min)",
-        "Awake Time During Sleep (min)",
-        "Garmin Sleep Score (0-100)",
-        "Overnight Average SpO2 (%)",
-        "Daily Average Stress Score (0-100)",
-        "Daily Min Body Battery (0-100)",
-        "Daily Max Body Battery (0-100)",
-        "Daily Steps (count)",
-        "Running Distance (km)",
-    ]
     if df_daily.empty:
-        return pd.DataFrame(columns=target_cols)
+        return pd.DataFrame(columns=BIOMETRICS_COLUMNS)
 
     df = df_daily.copy()
     dt = pd.to_datetime(df["date"])
@@ -507,59 +554,12 @@ def build_biometrics_daily_recent(
         .reset_index(drop=True)
     )
 
-    recent = round_columns(
-        recent,
-        int_cols=[
-            "rhr_bpm",
-            "hrv_ms",
-            "readiness",
-            "sleep_min",
-            "deep_min",
-            "rem_min",
-            "awake_min",
-            "sleep_score",
-            "spo2_pct",
-            "stress_avg",
-            "bb_min",
-            "bb_max",
-            "steps",
-        ],
-        dp1_cols=["visceral_fat", "vascular_age_yr", "nerve_health"],
-        dp2_cols=["weight_kg", "body_fat_pct", "pwv_ms", "run_km"],
+    has_ecg = recent["afib_status"].notna()
+    recent["non_sinus_days"] = np.where(
+        has_ecg, (recent["afib_status"] != "Sinus Rhythm").astype(float), np.nan
     )
 
-    rename_map = {
-        "date": "Date (YYYY-MM-DD)",
-        "weight_kg": "Weight (kg)",
-        "body_fat_pct": "Body Fat (%)",
-        "visceral_fat": "Visceral Fat Rating",
-        "pwv_ms": "Pulse Wave Velocity (m/s)",
-        "vascular_age_yr": "Vascular Age (years)",
-        "nerve_health": "Nerve Health Score",
-        "afib_status": "ECG Rhythm Status",
-        "rhr_bpm": "Overnight Resting Heart Rate (bpm)",
-        "hrv_ms": "Overnight HRV RMSSD (ms)",
-        "hrv_status": "Garmin HRV Status",
-        "readiness": "Morning Training Readiness (0-100)",
-        "sleep_start": "Sleep Start Time",
-        "sleep_end": "Sleep End Time",
-        "sleep_min": "Total Sleep Duration (min)",
-        "deep_min": "Deep Sleep Duration (min)",
-        "rem_min": "REM Sleep Duration (min)",
-        "awake_min": "Awake Time During Sleep (min)",
-        "sleep_score": "Garmin Sleep Score (0-100)",
-        "spo2_pct": "Overnight Average SpO2 (%)",
-        "stress_avg": "Daily Average Stress Score (0-100)",
-        "bb_min": "Daily Min Body Battery (0-100)",
-        "bb_max": "Daily Max Body Battery (0-100)",
-        "steps": "Daily Steps (count)",
-        "run_km": "Running Distance (km)",
-    }
-    recent = recent.rename(columns=rename_map)
-    for col in target_cols:
-        if col not in recent.columns:
-            recent[col] = np.nan
-    return recent[target_cols]
+    return format_biometrics_table(recent)
 
 
 def build_running_training_log(df_garmin: pd.DataFrame) -> pd.DataFrame:
@@ -790,13 +790,11 @@ def upload_csv_to_drive(
 
 def process_user(drive_service, user_cfg: Dict) -> None:
     label = user_cfg["label"]
-    source_folder_id = os.getenv(user_cfg["source_folder_env"])
+    source_folder_id = user_cfg["source_folder_id"]
     output_folder_id = user_cfg["output_folder_id"]
 
     if not source_folder_id:
-        raise ValueError(
-            f"{user_cfg['source_folder_env']} environment variable is not set for {label}."
-        )
+        raise ValueError(f"Source folder ID is not configured for {label}.")
     if not output_folder_id:
         raise ValueError(f"Output folder ID is not configured for {label}.")
 
