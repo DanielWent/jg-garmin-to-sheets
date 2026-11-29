@@ -31,11 +31,11 @@ USERS = [
         "withings_filename": "drw_withings_bodyscan_data.csv",
         "baseline_bp_rows": [
             {
-                "date": "1993-01-04",
-                "systolic_mmhg": 115,
-                "diastolic_mmhg": 70,
-                "source": "King George Hospital Paediatrics",
-                "context": "Paediatric UTI review",
+                "Date (YYYY-MM-DD)": "1993-01-04",
+                "Systolic Blood Pressure (mmHg)": 115,
+                "Diastolic Blood Pressure (mmHg)": 70,
+                "Source": "King George Hospital Paediatrics",
+                "Context": "Paediatric UTI review",
             }
         ],
     },
@@ -54,13 +54,13 @@ USERS = [
 ]
 
 AFIB_STATUS_MAP = {
-    "sinus rhythm (no signs of afib)": "sinus",
-    "high heart rate (no signs of afib)": "high_hr",
-    "low heart rate (no signs of afib)": "low_hr",
-    "poor recording": "poor_recording",
-    "inconclusive": "inconclusive",
-    "signs of afib": "afib",
-    "atrial fibrillation": "afib",
+    "sinus rhythm (no signs of afib)": "Sinus Rhythm",
+    "high heart rate (no signs of afib)": "High Heart Rate (No AFib)",
+    "low heart rate (no signs of afib)": "Low Heart Rate (No AFib)",
+    "poor recording": "Poor Recording",
+    "inconclusive": "Inconclusive",
+    "signs of afib": "Possible AFib",
+    "atrial fibrillation": "Possible AFib",
 }
 
 
@@ -162,17 +162,14 @@ def normalise_pace(val) -> Optional[str]:
 
 
 def normalise_afib_status(val) -> Optional[str]:
-    """Shorten Withings AFib status text into compact, unambiguous codes."""
+    """Standardise Withings ECG/AFib status labels into concise readable text."""
     if pd.isna(val):
         return np.nan
     s = str(val).strip()
     if not s or s.lower() in ("nan", "none", "null", "pending"):
         return np.nan
     mapped = AFIB_STATUS_MAP.get(s.lower())
-    if mapped:
-        return mapped
-    slug = re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")
-    return slug or np.nan
+    return mapped if mapped else s
 
 
 def clean_training_status(val) -> Optional[str]:
@@ -340,33 +337,33 @@ def prepare_withings_daily(df_withings_raw: pd.DataFrame) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# Builders for Files A, B, C, and D
+# Builders for Files A, B, C, and D (Sorted newest-first with explicit headers)
 # ---------------------------------------------------------------------------
 def build_biometrics_weekly_summary(df_daily: pd.DataFrame) -> pd.DataFrame:
     """File A: Multi-year ISO-week (Monday-start) physiological & body composition summary."""
     target_cols = [
-        "week_start",
-        "weight_kg",
-        "body_fat_pct",
-        "visceral_fat",
-        "pwv_ms",
-        "vascular_age_yr",
-        "nerve_health",
-        "non_sinus_days",
-        "rhr_bpm",
-        "hrv_ms",
-        "hrv_status",
-        "spo2_pct",
-        "resp_brpm",
-        "sleep_min",
-        "deep_min",
-        "rem_min",
-        "sleep_score",
-        "steps_avg",
-        "stress_avg",
-        "vo2max",
-        "run_km",
-        "active_kcal_avg",
+        "Week Start Date (YYYY-MM-DD)",
+        "Weight (kg)",
+        "Body Fat (%)",
+        "Visceral Fat Rating",
+        "Pulse Wave Velocity (m/s)",
+        "Vascular Age (years)",
+        "Nerve Health Score",
+        "Non-Sinus ECG Days (count)",
+        "Overnight Resting Heart Rate (bpm)",
+        "Overnight HRV RMSSD (ms)",
+        "Garmin HRV Status",
+        "Overnight Average SpO2 (%)",
+        "Overnight Respiration Rate (breaths/min)",
+        "Total Sleep Duration (min)",
+        "Deep Sleep Duration (min)",
+        "REM Sleep Duration (min)",
+        "Garmin Sleep Score (0-100)",
+        "Daily Average Steps (count)",
+        "Daily Average Stress Score (0-100)",
+        "VO2 Max (ml/kg/min)",
+        "Weekly Running Distance (km)",
+        "Daily Average Active Calories (kcal)",
     ]
     if df_daily.empty:
         return pd.DataFrame(columns=target_cols)
@@ -380,7 +377,7 @@ def build_biometrics_weekly_summary(df_daily: pd.DataFrame) -> pd.DataFrame:
 
     has_ecg = df["afib_status"].notna()
     df["_non_sinus"] = np.where(
-        has_ecg, (df["afib_status"] != "sinus").astype(float), np.nan
+        has_ecg, (df["afib_status"] != "Sinus Rhythm").astype(float), np.nan
     )
 
     weekly = (
@@ -408,7 +405,7 @@ def build_biometrics_weekly_summary(df_daily: pd.DataFrame) -> pd.DataFrame:
             run_km=("run_km", lambda s: s.sum(min_count=1)),
             active_kcal_avg=("active_kcal", "mean"),
         )
-        .sort_values("week_start")
+        .sort_values("week_start", ascending=False)
         .reset_index(drop=True)
     )
 
@@ -438,6 +435,32 @@ def build_biometrics_weekly_summary(df_daily: pd.DataFrame) -> pd.DataFrame:
         ],
         dp2_cols=["weight_kg", "pwv_ms"],
     )
+
+    rename_map = {
+        "week_start": "Week Start Date (YYYY-MM-DD)",
+        "weight_kg": "Weight (kg)",
+        "body_fat_pct": "Body Fat (%)",
+        "visceral_fat": "Visceral Fat Rating",
+        "pwv_ms": "Pulse Wave Velocity (m/s)",
+        "vascular_age_yr": "Vascular Age (years)",
+        "nerve_health": "Nerve Health Score",
+        "non_sinus_days": "Non-Sinus ECG Days (count)",
+        "rhr_bpm": "Overnight Resting Heart Rate (bpm)",
+        "hrv_ms": "Overnight HRV RMSSD (ms)",
+        "hrv_status": "Garmin HRV Status",
+        "spo2_pct": "Overnight Average SpO2 (%)",
+        "resp_brpm": "Overnight Respiration Rate (breaths/min)",
+        "sleep_min": "Total Sleep Duration (min)",
+        "deep_min": "Deep Sleep Duration (min)",
+        "rem_min": "REM Sleep Duration (min)",
+        "sleep_score": "Garmin Sleep Score (0-100)",
+        "steps_avg": "Daily Average Steps (count)",
+        "stress_avg": "Daily Average Stress Score (0-100)",
+        "vo2max": "VO2 Max (ml/kg/min)",
+        "run_km": "Weekly Running Distance (km)",
+        "active_kcal_avg": "Daily Average Active Calories (kcal)",
+    }
+    weekly = weekly.rename(columns=rename_map)
     return weekly[target_cols]
 
 
@@ -446,31 +469,31 @@ def build_biometrics_daily_recent(
 ) -> pd.DataFrame:
     """File B: Rolling recent daily Garmin + Withings readings (default last 60 calendar days)."""
     target_cols = [
-        "date",
-        "weight_kg",
-        "body_fat_pct",
-        "visceral_fat",
-        "pwv_ms",
-        "vascular_age_yr",
-        "nerve_health",
-        "afib_status",
-        "rhr_bpm",
-        "hrv_ms",
-        "hrv_status",
-        "readiness",
-        "sleep_start",
-        "sleep_end",
-        "sleep_min",
-        "deep_min",
-        "rem_min",
-        "awake_min",
-        "sleep_score",
-        "spo2_pct",
-        "stress_avg",
-        "bb_min",
-        "bb_max",
-        "steps",
-        "run_km",
+        "Date (YYYY-MM-DD)",
+        "Weight (kg)",
+        "Body Fat (%)",
+        "Visceral Fat Rating",
+        "Pulse Wave Velocity (m/s)",
+        "Vascular Age (years)",
+        "Nerve Health Score",
+        "ECG Rhythm Status",
+        "Overnight Resting Heart Rate (bpm)",
+        "Overnight HRV RMSSD (ms)",
+        "Garmin HRV Status",
+        "Morning Training Readiness (0-100)",
+        "Sleep Start Time",
+        "Sleep End Time",
+        "Total Sleep Duration (min)",
+        "Deep Sleep Duration (min)",
+        "REM Sleep Duration (min)",
+        "Awake Time During Sleep (min)",
+        "Garmin Sleep Score (0-100)",
+        "Overnight Average SpO2 (%)",
+        "Daily Average Stress Score (0-100)",
+        "Daily Min Body Battery (0-100)",
+        "Daily Max Body Battery (0-100)",
+        "Daily Steps (count)",
+        "Running Distance (km)",
     ]
     if df_daily.empty:
         return pd.DataFrame(columns=target_cols)
@@ -478,11 +501,11 @@ def build_biometrics_daily_recent(
     df = df_daily.copy()
     dt = pd.to_datetime(df["date"])
     cutoff = dt.max() - pd.Timedelta(days=window_days - 1)
-    recent = df[dt >= cutoff].sort_values("date").reset_index(drop=True)
-
-    for col in target_cols:
-        if col not in recent.columns:
-            recent[col] = np.nan
+    recent = (
+        df[dt >= cutoff]
+        .sort_values("date", ascending=False)
+        .reset_index(drop=True)
+    )
 
     recent = round_columns(
         recent,
@@ -504,267 +527,35 @@ def build_biometrics_daily_recent(
         dp1_cols=["visceral_fat", "vascular_age_yr", "nerve_health"],
         dp2_cols=["weight_kg", "body_fat_pct", "pwv_ms", "run_km"],
     )
-    return recent[target_cols]
 
-
-def build_running_training_log(df_garmin: pd.DataFrame) -> pd.DataFrame:
-    """File C: Running-days (and lactate threshold update days) telemetry."""
-    target_cols = [
-        "date",
-        "runs",
-        "dist_km",
-        "dur_min",
-        "pace_min_km",
-        "gap_min_km",
-        "vo2max",
-        "lt_pace",
-        "lt_hr_bpm",
-        "load_7d",
-        "training_status",
-    ]
-    if df_garmin.empty:
-        return pd.DataFrame(columns=target_cols)
-
-    mask = (
-        (df_garmin["runs"].fillna(0) > 0)
-        | (df_garmin["run_km"].fillna(0) > 0)
-        | df_garmin["lt_pace"].notna()
-        | df_garmin["lt_hr_bpm"].notna()
-    )
-    runs_df = df_garmin.loc[mask].copy().sort_values("date").reset_index(drop=True)
-    if runs_df.empty:
-        return pd.DataFrame(columns=target_cols)
-
-    runs_df = runs_df.rename(columns={"run_km": "dist_km", "run_dur_min": "dur_min"})
-    runs_df = round_columns(
-        runs_df,
-        int_cols=["runs", "lt_hr_bpm", "load_7d"],
-        dp1_cols=["dur_min", "vo2max"],
-        dp2_cols=["dist_km"],
-    )
-    return runs_df[target_cols]
-
-
-def build_blood_pressure_log(
-    df_garmin: pd.DataFrame, baseline_rows: Optional[List[Dict]] = None
-) -> pd.DataFrame:
-    """File D: Discrete blood pressure log combining Garmin BP rows and optional clinic baselines."""
-    target_cols = ["date", "systolic_mmhg", "diastolic_mmhg", "source", "context"]
-    frames = []
-
-    if baseline_rows:
-        frames.append(pd.DataFrame(baseline_rows))
-
-    if not df_garmin.empty and {"systolic_mmhg", "diastolic_mmhg"}.issubset(
-        df_garmin.columns
-    ):
-        bp_g = df_garmin[
-            df_garmin["systolic_mmhg"].notna() & df_garmin["diastolic_mmhg"].notna()
-        ][["date", "systolic_mmhg", "diastolic_mmhg"]].copy()
-        if not bp_g.empty:
-            bp_g["source"] = "Garmin"
-            bp_g["context"] = ""
-            frames.append(bp_g)
-
-    if not frames:
-        return pd.DataFrame(columns=target_cols)
-
-    combined = pd.concat(frames, ignore_index=True)
-    combined = round_columns(
-        combined,
-        int_cols=["systolic_mmhg", "diastolic_mmhg"],
-        dp1_cols=[],
-        dp2_cols=[],
-    )
-    combined = (
-        combined.sort_values("date")
-        .drop_duplicates(
-            subset=["date", "systolic_mmhg", "diastolic_mmhg"], keep="first"
-        )
-        .reset_index(drop=True)
-    )
-    return combined[target_cols]
-
-
-def generate_user_skill_csvs(
-    df_garmin_raw: pd.DataFrame,
-    df_withings_raw: pd.DataFrame,
-    prefix: str,
-    output_dir: str,
-    baseline_bp_rows: Optional[List[Dict]] = None,
-) -> Dict[str, str]:
-    """Build and write Files A, B, C, and D for a single user. Returns {filename: local_path}."""
-    df_garmin = prepare_garmin_daily(df_garmin_raw)
-    df_withings = prepare_withings_daily(df_withings_raw)
-    df_daily = (
-        pd.merge(df_garmin, df_withings, on="date", how="outer")
-        .sort_values("date")
-        .reset_index(drop=True)
-    )
-
-    outputs = {
-        f"{prefix}biometrics_weekly_summary.csv": build_biometrics_weekly_summary(df_daily),
-        f"{prefix}biometrics_daily_recent.csv": build_biometrics_daily_recent(df_daily),
-        f"{prefix}running_training_log.csv": build_running_training_log(df_garmin),
-        f"{prefix}blood_pressure_log.csv": build_blood_pressure_log(
-            df_garmin, baseline_bp_rows
-        ),
+    rename_map = {
+        "date": "Date (YYYY-MM-DD)",
+        "weight_kg": "Weight (kg)",
+        "body_fat_pct": "Body Fat (%)",
+        "visceral_fat": "Visceral Fat Rating",
+        "pwv_ms": "Pulse Wave Velocity (m/s)",
+        "vascular_age_yr": "Vascular Age (years)",
+        "nerve_health": "Nerve Health Score",
+        "afib_status": "ECG Rhythm Status",
+        "rhr_bpm": "Overnight Resting Heart Rate (bpm)",
+        "hrv_ms": "Overnight HRV RMSSD (ms)",
+        "hrv_status": "Garmin HRV Status",
+        "readiness": "Morning Training Readiness (0-100)",
+        "sleep_start": "Sleep Start Time",
+        "sleep_end": "Sleep End Time",
+        "sleep_min": "Total Sleep Duration (min)",
+        "deep_min": "Deep Sleep Duration (min)",
+        "rem_min": "REM Sleep Duration (min)",
+        "awake_min": "Awake Time During Sleep (min)",
+        "sleep_score": "Garmin Sleep Score (0-100)",
+        "spo2_pct": "Overnight Average SpO2 (%)",
+        "stress_avg": "Daily Average Stress Score (0-100)",
+        "bb_min": "Daily Min Body Battery (0-100)",
+        "bb_max": "Daily Max Body Battery (0-100)",
+        "steps": "Daily Steps (count)",
+        "run_km": "Running Distance (km)",
     }
-
-    written = {}
-    for filename, df_out in outputs.items():
-        local_path = os.path.join(output_dir, filename)
-        df_out.to_csv(local_path, index=False, na_rep="")
-        written[filename] = local_path
-        print(
-            f"  Generated {filename}: {len(df_out)} rows x {len(df_out.columns)} cols "
-            f"({os.path.getsize(local_path):,} bytes)"
-        )
-    return written
-
-
-# ---------------------------------------------------------------------------
-# Google Drive Helpers
-# ---------------------------------------------------------------------------
-def get_file_id(service, filename: str, folder_id: str) -> Optional[str]:
-    safe_filename = filename.replace("'", "\\'")
-    query = f"name='{safe_filename}' and '{folder_id}' in parents and trashed=false"
-    results = (
-        service.files()
-        .list(
-            q=query,
-            fields="files(id, name)",
-            supportsAllDrives=True,
-            includeItemsFromAllDrives=True,
-        )
-        .execute(num_retries=5)
-    )
-    items = results.get("files", [])
-    return items[0]["id"] if items else None
-
-
-def download_drive_csv(service, file_id: str) -> pd.DataFrame:
-    request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
-    buf = io.BytesIO()
-    downloader = MediaIoBaseDownload(buf, request)
-    done = False
-    while not done:
-        _, done = downloader.next_chunk()
-    buf.seek(0)
-    return pd.read_csv(buf)
-
-
-def upload_csv_to_drive(
-    service, local_path: str, filename: str, folder_id: str
-) -> str:
-    existing_id = get_file_id(service, filename, folder_id)
-    media = MediaFileUpload(local_path, mimetype="text/csv", resumable=True)
-
-    if existing_id:
-        service.files().update(
-            fileId=existing_id,
-            media_body=media,
-            fields="id, modifiedTime",
-            supportsAllDrives=True,
-        ).execute(num_retries=5)
-        return "updated"
-
-    file_metadata = {
-        "name": filename,
-        "parents": [folder_id],
-        "mimeType": "text/csv",
-    }
-    try:
-        service.files().create(
-            body=file_metadata,
-            media_body=media,
-            fields="id, modifiedTime",
-            supportsAllDrives=True,
-        ).execute(num_retries=5)
-        return "created"
-    except HttpError as exc:
-        if "storageQuotaExceeded" in str(exc):
-            raise RuntimeError(
-                f"Google Drive blocked creating new file '{filename}' because service accounts "
-                f"have 0 GB quota in personal My Drive folders. Create an empty placeholder file "
-                f"named '{filename}' inside the destination folder once manually, and future runs "
-                f"will update it in place."
-            ) from exc
-        raise
-
-
-def process_user(drive_service, user_cfg: Dict) -> None:
-    label = user_cfg["label"]
-    source_folder_id = os.getenv(user_cfg["source_folder_env"])
-    output_folder_id = user_cfg["output_folder_id"]
-
-    if not source_folder_id:
-        raise ValueError(
-            f"{user_cfg['source_folder_env']} environment variable is not set for {label}."
-        )
-    if not output_folder_id:
-        raise ValueError(f"Output folder ID is not configured for {label}.")
-
-    print(f"\n=== Processing {label} ({user_cfg['prefix']}*) ===")
-    garmin_id = get_file_id(drive_service, user_cfg["garmin_filename"], source_folder_id)
-    withings_id = get_file_id(
-        drive_service, user_cfg["withings_filename"], source_folder_id
-    )
-
-    if not garmin_id:
-        raise FileNotFoundError(
-            f"Could not find '{user_cfg['garmin_filename']}' in Drive source folder."
-        )
-    if not withings_id:
-        raise FileNotFoundError(
-            f"Could not find '{user_cfg['withings_filename']}' in Drive source folder."
-        )
-
-    print("Downloading raw Garmin and Withings CSVs...")
-    df_garmin_raw = download_drive_csv(drive_service, garmin_id)
-    df_withings_raw = download_drive_csv(drive_service, withings_id)
-
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        written = generate_user_skill_csvs(
-            df_garmin_raw=df_garmin_raw,
-            df_withings_raw=df_withings_raw,
-            prefix=user_cfg["prefix"],
-            output_dir=tmp_dir,
-            baseline_bp_rows=user_cfg.get("baseline_bp_rows"),
-        )
-        for filename, local_path in written.items():
-            action = upload_csv_to_drive(
-                drive_service, local_path, filename, output_folder_id
-            )
-            print(f"  Drive {action}: {filename}")
-
-
-def main() -> None:
-    service_account_json = os.getenv("GOOGLE_SHEETS_CREDENTIALS")
-    if not service_account_json:
-        raise ValueError("GOOGLE_SHEETS_CREDENTIALS environment variable is not set.")
-
-    print("Authenticating with Google Drive...")
-    creds = service_account.Credentials.from_service_account_info(
-        json.loads(service_account_json),
-        scopes=["https://www.googleapis.com/auth/drive"],
-    )
-    drive_service = build("drive", "v3", credentials=creds)
-
-    errors = []
-    for user_cfg in USERS:
-        try:
-            process_user(drive_service, user_cfg)
-        except Exception as exc:
-            print(f"ERROR processing {user_cfg['label']}: {exc}", file=sys.stderr)
-            errors.append((user_cfg["label"], exc))
-
-    if errors:
-        failed_users = ", ".join(label for label, _ in errors)
-        raise SystemExit(f"Export failed for: {failed_users}")
-
-    print("\nAll skill biometrics exports completed successfully.")
-
-
-if __name__ == "__main__":
-    main()
+    recent = recent.rename(columns=rename_map)
+    for col in target_cols:
+        if col not in recent.columns:
+            recent[col
