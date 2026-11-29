@@ -558,4 +558,308 @@ def build_biometrics_daily_recent(
     recent = recent.rename(columns=rename_map)
     for col in target_cols:
         if col not in recent.columns:
-            recent[col
+            recent[col] = np.nan
+    return recent[target_cols]
+
+
+def build_running_training_log(df_garmin: pd.DataFrame) -> pd.DataFrame:
+    """File C: Running-days (and lactate threshold update days) telemetry."""
+    target_cols = [
+        "Date (YYYY-MM-DD)",
+        "Running Activities (count)",
+        "Running Distance (km)",
+        "Running Duration (min)",
+        "Average Running Pace (min/km)",
+        "Grade Adjusted Pace (min/km)",
+        "VO2 Max (ml/kg/min)",
+        "Lactate Threshold Pace (min/km)",
+        "Lactate Threshold Heart Rate (bpm)",
+        "Garmin 7-Day Training Load",
+        "Garmin Training Status",
+    ]
+    if df_garmin.empty:
+        return pd.DataFrame(columns=target_cols)
+
+    mask = (
+        (df_garmin["runs"].fillna(0) > 0)
+        | (df_garmin["run_km"].fillna(0) > 0)
+        | df_garmin["lt_pace"].notna()
+        | df_garmin["lt_hr_bpm"].notna()
+    )
+    runs_df = (
+        df_garmin.loc[mask]
+        .copy()
+        .sort_values("date", ascending=False)
+        .reset_index(drop=True)
+    )
+    if runs_df.empty:
+        return pd.DataFrame(columns=target_cols)
+
+    runs_df = round_columns(
+        runs_df,
+        int_cols=["runs", "lt_hr_bpm", "load_7d"],
+        dp1_cols=["run_dur_min", "vo2max"],
+        dp2_cols=["run_km"],
+    )
+
+    rename_map = {
+        "date": "Date (YYYY-MM-DD)",
+        "runs": "Running Activities (count)",
+        "run_km": "Running Distance (km)",
+        "run_dur_min": "Running Duration (min)",
+        "pace_min_km": "Average Running Pace (min/km)",
+        "gap_min_km": "Grade Adjusted Pace (min/km)",
+        "vo2max": "VO2 Max (ml/kg/min)",
+        "lt_pace": "Lactate Threshold Pace (min/km)",
+        "lt_hr_bpm": "Lactate Threshold Heart Rate (bpm)",
+        "load_7d": "Garmin 7-Day Training Load",
+        "training_status": "Garmin Training Status",
+    }
+    runs_df = runs_df.rename(columns=rename_map)
+    return runs_df[target_cols]
+
+
+def build_blood_pressure_log(
+    df_garmin: pd.DataFrame, baseline_rows: Optional[List[Dict]] = None
+) -> pd.DataFrame:
+    """File D: Discrete blood pressure log combining Garmin BP rows and optional clinic baselines."""
+    target_cols = [
+        "Date (YYYY-MM-DD)",
+        "Systolic Blood Pressure (mmHg)",
+        "Diastolic Blood Pressure (mmHg)",
+        "Source",
+        "Context",
+    ]
+    frames = []
+
+    if baseline_rows:
+        frames.append(pd.DataFrame(baseline_rows))
+
+    if not df_garmin.empty and {"systolic_mmhg", "diastolic_mmhg"}.issubset(
+        df_garmin.columns
+    ):
+        bp_g = df_garmin[
+            df_garmin["systolic_mmhg"].notna() & df_garmin["diastolic_mmhg"].notna()
+        ][["date", "systolic_mmhg", "diastolic_mmhg"]].copy()
+        if not bp_g.empty:
+            bp_g = bp_g.rename(
+                columns={
+                    "date": "Date (YYYY-MM-DD)",
+                    "systolic_mmhg": "Systolic Blood Pressure (mmHg)",
+                    "diastolic_mmhg": "Diastolic Blood Pressure (mmHg)",
+                }
+            )
+            bp_g["Source"] = "Garmin"
+            bp_g["Context"] = ""
+            frames.append(bp_g)
+
+    if not frames:
+        return pd.DataFrame(columns=target_cols)
+
+    combined = pd.concat(frames, ignore_index=True)
+    combined = round_columns(
+        combined,
+        int_cols=[
+            "Systolic Blood Pressure (mmHg)",
+            "Diastolic Blood Pressure (mmHg)",
+        ],
+        dp1_cols=[],
+        dp2_cols=[],
+    )
+    combined = (
+        combined.sort_values("Date (YYYY-MM-DD)", ascending=False)
+        .drop_duplicates(
+            subset=[
+                "Date (YYYY-MM-DD)",
+                "Systolic Blood Pressure (mmHg)",
+                "Diastolic Blood Pressure (mmHg)",
+            ],
+            keep="first",
+        )
+        .reset_index(drop=True)
+    )
+    return combined[target_cols]
+
+
+def generate_user_skill_csvs(
+    df_garmin_raw: pd.DataFrame,
+    df_withings_raw: pd.DataFrame,
+    prefix: str,
+    output_dir: str,
+    baseline_bp_rows: Optional[List[Dict]] = None,
+) -> Dict[str, str]:
+    """Build and write Files A, B, C, and D for a single user. Returns {filename: local_path}."""
+    df_garmin = prepare_garmin_daily(df_garmin_raw)
+    df_withings = prepare_withings_daily(df_withings_raw)
+    df_daily = (
+        pd.merge(df_garmin, df_withings, on="date", how="outer")
+        .sort_values("date")
+        .reset_index(drop=True)
+    )
+
+    outputs = {
+        f"{prefix}biometrics_weekly_summary.csv": build_biometrics_weekly_summary(df_daily),
+        f"{prefix}biometrics_daily_recent.csv": build_biometrics_daily_recent(df_daily),
+        f"{prefix}running_training_log.csv": build_running_training_log(df_garmin),
+        f"{prefix}blood_pressure_log.csv": build_blood_pressure_log(
+            df_garmin, baseline_bp_rows
+        ),
+    }
+
+    written = {}
+    for filename, df_out in outputs.items():
+        local_path = os.path.join(output_dir, filename)
+        df_out.to_csv(local_path, index=False, na_rep="")
+        written[filename] = local_path
+        print(
+            f"  Generated {filename}: {len(df_out)} rows x {len(df_out.columns)} cols "
+            f"({os.path.getsize(local_path):,} bytes)"
+        )
+    return written
+
+
+# ---------------------------------------------------------------------------
+# Google Drive Helpers
+# ---------------------------------------------------------------------------
+def get_file_id(service, filename: str, folder_id: str) -> Optional[str]:
+    safe_filename = filename.replace("'", "\\'")
+    query = f"name='{safe_filename}' and '{folder_id}' in parents and trashed=false"
+    results = (
+        service.files()
+        .list(
+            q=query,
+            fields="files(id, name)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+        )
+        .execute(num_retries=5)
+    )
+    items = results.get("files", [])
+    return items[0]["id"] if items else None
+
+
+def download_drive_csv(service, file_id: str) -> pd.DataFrame:
+    request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
+    buf = io.BytesIO()
+    downloader = MediaIoBaseDownload(buf, request)
+    done = False
+    while not done:
+        _, done = downloader.next_chunk()
+    buf.seek(0)
+    return pd.read_csv(buf)
+
+
+def upload_csv_to_drive(
+    service, local_path: str, filename: str, folder_id: str
+) -> str:
+    existing_id = get_file_id(service, filename, folder_id)
+    media = MediaFileUpload(local_path, mimetype="text/csv", resumable=True)
+
+    if existing_id:
+        service.files().update(
+            fileId=existing_id,
+            media_body=media,
+            fields="id, modifiedTime",
+            supportsAllDrives=True,
+        ).execute(num_retries=5)
+        return "updated"
+
+    file_metadata = {
+        "name": filename,
+        "parents": [folder_id],
+        "mimeType": "text/csv",
+    }
+    try:
+        service.files().create(
+            body=file_metadata,
+            media_body=media,
+            fields="id, modifiedTime",
+            supportsAllDrives=True,
+        ).execute(num_retries=5)
+        return "created"
+    except HttpError as exc:
+        if "storageQuotaExceeded" in str(exc):
+            raise RuntimeError(
+                f"Google Drive blocked creating new file '{filename}' because service accounts "
+                f"have 0 GB quota in personal My Drive folders. Create an empty placeholder file "
+                f"named '{filename}' inside the destination folder once manually, and future runs "
+                f"will update it in place."
+            ) from exc
+        raise
+
+
+def process_user(drive_service, user_cfg: Dict) -> None:
+    label = user_cfg["label"]
+    source_folder_id = os.getenv(user_cfg["source_folder_env"])
+    output_folder_id = user_cfg["output_folder_id"]
+
+    if not source_folder_id:
+        raise ValueError(
+            f"{user_cfg['source_folder_env']} environment variable is not set for {label}."
+        )
+    if not output_folder_id:
+        raise ValueError(f"Output folder ID is not configured for {label}.")
+
+    print(f"\n=== Processing {label} ({user_cfg['prefix']}*) ===")
+    garmin_id = get_file_id(drive_service, user_cfg["garmin_filename"], source_folder_id)
+    withings_id = get_file_id(
+        drive_service, user_cfg["withings_filename"], source_folder_id
+    )
+
+    if not garmin_id:
+        raise FileNotFoundError(
+            f"Could not find '{user_cfg['garmin_filename']}' in Drive source folder."
+        )
+    if not withings_id:
+        raise FileNotFoundError(
+            f"Could not find '{user_cfg['withings_filename']}' in Drive source folder."
+        )
+
+    print("Downloading raw Garmin and Withings CSVs...")
+    df_garmin_raw = download_drive_csv(drive_service, garmin_id)
+    df_withings_raw = download_drive_csv(drive_service, withings_id)
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        written = generate_user_skill_csvs(
+            df_garmin_raw=df_garmin_raw,
+            df_withings_raw=df_withings_raw,
+            prefix=user_cfg["prefix"],
+            output_dir=tmp_dir,
+            baseline_bp_rows=user_cfg.get("baseline_bp_rows"),
+        )
+        for filename, local_path in written.items():
+            action = upload_csv_to_drive(
+                drive_service, local_path, filename, output_folder_id
+            )
+            print(f"  Drive {action}: {filename}")
+
+
+def main() -> None:
+    service_account_json = os.getenv("GOOGLE_SHEETS_CREDENTIALS")
+    if not service_account_json:
+        raise ValueError("GOOGLE_SHEETS_CREDENTIALS environment variable is not set.")
+
+    print("Authenticating with Google Drive...")
+    creds = service_account.Credentials.from_service_account_info(
+        json.loads(service_account_json),
+        scopes=["https://www.googleapis.com/auth/drive"],
+    )
+    drive_service = build("drive", "v3", credentials=creds)
+
+    errors = []
+    for user_cfg in USERS:
+        try:
+            process_user(drive_service, user_cfg)
+        except Exception as exc:
+            print(f"ERROR processing {user_cfg['label']}: {exc}", file=sys.stderr)
+            errors.append((user_cfg["label"], exc))
+
+    if errors:
+        failed_users = ", ".join(label for label, _ in errors)
+        raise SystemExit(f"Export failed for: {failed_users}")
+
+    print("\nAll skill biometrics exports completed successfully.")
+
+
+if __name__ == "__main__":
+    main()
