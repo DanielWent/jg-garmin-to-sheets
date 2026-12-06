@@ -464,13 +464,18 @@ class GarminClient:
             
             summary = stats = sleep_data = hrv_payload = bp_payload = activities = None
             training_status_std = training_status_modern = lactate_data = None
-            lactate_range_hr = lactate_range_speed = readiness_data = None
+            lactate_range_hr = lactate_range_speed = lactate_range_ftp = None
+            lactate_power_data = readiness_data = None
             stress_data = next_day_sleep_data = None
 
             if fetch_summary:
                 task_lactate_hr_url = f"biometric-service/stats/lactateThresholdHeartRate/range/{target_iso}/{target_iso}"
                 task_lactate_speed_url = f"biometric-service/stats/lactateThresholdSpeed/range/{target_iso}/{target_iso}"
+                task_lactate_ftp_url = f"biometric-service/stats/functionalThresholdPower/range/{target_iso}/{target_iso}"
+                task_lactate_power_url = f"biometric-service/biometric/powerToWeight/latest/{target_iso}"
                 lactate_params = {'aggregationStrategy': 'LATEST', 'sport': 'RUNNING'}
+                lactate_ftp_params = {'aggregation': 'daily', 'sport': 'RUNNING'}
+                lactate_power_params = {'sport': 'Running'}
 
                 summary = await safe_fetch("User Summary", loop.run_in_executor(None, self.client.get_user_summary, target_iso))
                 stats = await safe_fetch("Stats", loop.run_in_executor(None, self.client.get_body_composition, target_iso, target_iso))
@@ -490,6 +495,14 @@ class GarminClient:
                 
                 lactate_range_speed = await safe_fetch("Lactate Range Speed", loop.run_in_executor(
                     None, partial(self.client.connectapi, task_lactate_speed_url, params=lactate_params)
+                ))
+
+                lactate_range_ftp = await safe_fetch("Lactate Range Power", loop.run_in_executor(
+                    None, partial(self.client.connectapi, task_lactate_ftp_url, params=lactate_ftp_params)
+                ))
+
+                lactate_power_data = await safe_fetch("Lactate Power Latest", loop.run_in_executor(
+                    None, partial(self.client.connectapi, task_lactate_power_url, params=lactate_power_params)
                 ))
                 
                 readiness_data = await safe_fetch("Training Readiness", loop.run_in_executor(None, self.client.get_training_readiness, target_iso))
@@ -1055,20 +1068,27 @@ class GarminClient:
             train_phrase = None
             lactate_bpm = None
             lactate_pace = None
+            lactate_power = None
             train_load_focus = None
 
             if lactate_data:
-                if 'heartRate' in lactate_data:
-                    lactate_bpm = lactate_data['heartRate']
-                if 'speed' in lactate_data:
-                    speed_ms = lactate_data['speed']
-                    lactate_pace = self._calculate_pace(speed_ms)
+                lt_entries = lactate_data if isinstance(lactate_data, list) else [lactate_data]
+                for entry in lt_entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    sport = str(entry.get('sport', '')).upper()
+                    if sport and sport != 'RUNNING':
+                        continue
+                    if lactate_bpm is None and entry.get('heartRate') is not None:
+                        lactate_bpm = entry['heartRate']
+                    if lactate_pace is None and entry.get('speed') is not None:
+                        lactate_pace = self._calculate_pace(entry['speed'])
             
             if not lactate_bpm and lactate_range_hr and isinstance(lactate_range_hr, list):
                 try:
                     last_entry = lactate_range_hr[-1] 
                     if isinstance(last_entry, dict) and 'value' in last_entry:
-                             lactate_bpm = int(last_entry['value'])
+                        lactate_bpm = int(last_entry['value'])
                 except Exception:
                     pass
 
@@ -1081,7 +1101,63 @@ class GarminClient:
                             if speed_ms < 1.0: speed_ms *= 10  
                             lactate_pace = self._calculate_pace(speed_ms)
                 except Exception:
-                     pass
+                    pass
+
+            # 1. Primary: date-specific running Functional Threshold Power (Lactate Threshold Power)
+            if lactate_range_ftp:
+                ftp_entries = lactate_range_ftp if isinstance(lactate_range_ftp, list) else [lactate_range_ftp]
+                for entry in reversed(ftp_entries):
+                    if not isinstance(entry, dict):
+                        continue
+                    raw_ftp = entry.get('value')
+                    if raw_ftp is None:
+                        raw_ftp = entry.get('functionalThresholdPower')
+                    if raw_ftp is not None:
+                        try:
+                            ftp_val = float(raw_ftp)
+                            if ftp_val > 0:
+                                lactate_power = int(round(ftp_val))
+                                break
+                        except (TypeError, ValueError):
+                            pass
+
+            # 2. Secondary: date-anchored latest running power-to-weight record as of target_iso
+            if lactate_power is None and lactate_power_data:
+                power_entries = lactate_power_data if isinstance(lactate_power_data, list) else [lactate_power_data]
+                for entry in power_entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    sport = str(entry.get('sport', '')).upper()
+                    if sport and sport != 'RUNNING':
+                        continue
+                    raw_ftp = entry.get('functionalThresholdPower')
+                    if raw_ftp is not None:
+                        try:
+                            ftp_val = float(raw_ftp)
+                            if ftp_val > 0:
+                                lactate_power = int(round(ftp_val))
+                                break
+                        except (TypeError, ValueError):
+                            pass
+
+            # 3. Tertiary fallback: latestLactateThreshold payload if it includes running FTP
+            if lactate_power is None and lactate_data:
+                lt_entries = lactate_data if isinstance(lactate_data, list) else [lactate_data]
+                for entry in lt_entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    sport = str(entry.get('sport', '')).upper()
+                    if sport and sport != 'RUNNING':
+                        continue
+                    raw_ftp = entry.get('functionalThresholdPower')
+                    if raw_ftp is not None:
+                        try:
+                            ftp_val = float(raw_ftp)
+                            if ftp_val > 0:
+                                lactate_power = int(round(ftp_val))
+                                break
+                        except (TypeError, ValueError):
+                            pass
 
             if training_status_std:
                 mr_vo2 = training_status_std.get('mostRecentVO2Max')
@@ -1200,6 +1276,7 @@ class GarminClient:
                 seven_day_load=seven_day_load,
                 lactate_threshold_bpm=lactate_bpm,
                 lactate_threshold_pace=lactate_pace,
+                lactate_threshold_power=lactate_power,
                 training_status=train_phrase,
                 training_load_focus=train_load_focus,
                 training_readiness=training_readiness,
