@@ -51,6 +51,7 @@ class GarminMetrics:
     seven_day_load: Optional[int] = None
     lactate_threshold_bpm: Optional[int] = None
     lactate_threshold_pace: Optional[str] = None
+    lactate_threshold_power: Optional[int] = None
     training_status: Optional[str] = None
     training_load_focus: Optional[str] = None
     training_readiness: Optional[int] = None
@@ -138,7 +139,8 @@ GENERAL_SUMMARY_HEADERS = [
     "Average Pace for that day's runs",
     "Average Grade Adjusted Pace for that day's runs (weighted by distance or time)",
     "Waking Average Stress Score (0-100)",
-    "Overnight Respiration Rate (brpm)"
+    "Overnight Respiration Rate (brpm)",
+    "Lactate Threshold Power (W)"
 ]
 
 ACTIVITY_HEADERS = [
@@ -243,5 +245,6 @@ HEADER_TO_ATTRIBUTE_MAP = {
     "Average Pace for that day's runs": "avg_run_pace",
     "Average Grade Adjusted Pace for that day's runs (weighted by distance or time)": "avg_run_gap_pace",
     "Waking Average Stress Score (0-100)": "average_waking_stress",
-    "Overnight Respiration Rate (brpm)": "overnight_respiration"
+    "Overnight Respiration Rate (brpm)": "overnight_respiration",
+    "Lactate Threshold Power (W)": "lactate_threshold_power"
 }
