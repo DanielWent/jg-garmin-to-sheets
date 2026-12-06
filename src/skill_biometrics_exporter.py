@@ -428,6 +428,10 @@ def prepare_garmin_daily(df_garmin_raw: pd.DataFrame) -> pd.DataFrame:
     out["run_km"] = get_numeric_series(raw, ["Total Running Distance (km)"])
     out["run_dur_min"] = get_numeric_series(raw, ["Total Running Duration (min)"])
     out["lt_hr_bpm"] = get_numeric_series(raw, ["Lactate Threshold Heart Rate (bpm)"])
+    out["lt_power_w"] = get_numeric_series(
+        raw,
+        ["Lactate Threshold Power (W)", "Lactate Threshold Power (Watts)"],
+    )
     out["load_7d"] = get_numeric_series(raw, ["Garmin Training Load (7 Day Sum)"])
     out["systolic_mmhg"] = get_numeric_series(raw, ["Systolic Blood Pressure (mmHg)"])
     out["diastolic_mmhg"] = get_numeric_series(raw, ["Diastolic Blood Pressure (mmHg)"])
@@ -609,17 +613,25 @@ def build_running_training_log(df_garmin: pd.DataFrame) -> pd.DataFrame:
         "VO2 Max (ml/kg/min)",
         "Lactate Threshold Pace (min/km)",
         "Lactate Threshold Heart Rate (bpm)",
+        "Lactate Threshold Power (W)",
         "Garmin 7-Day Training Load",
         "Garmin Training Status",
     ]
     if df_garmin.empty:
         return pd.DataFrame(columns=target_cols)
 
+    # df_garmin is sorted ascending by date; only treat LT power as a standalone
+    # trigger when its value changes so repeated standing values do not pull in rest days.
+    lt_power_changed = df_garmin["lt_power_w"].notna() & (
+        df_garmin["lt_power_w"] != df_garmin["lt_power_w"].shift(1)
+    )
+
     mask = (
         (df_garmin["runs"].fillna(0) > 0)
         | (df_garmin["run_km"].fillna(0) > 0)
         | df_garmin["lt_pace"].notna()
         | df_garmin["lt_hr_bpm"].notna()
+        | lt_power_changed
     )
     runs_df = (
         df_garmin.loc[mask]
@@ -632,7 +644,7 @@ def build_running_training_log(df_garmin: pd.DataFrame) -> pd.DataFrame:
 
     runs_df = round_columns(
         runs_df,
-        int_cols=["runs", "lt_hr_bpm", "load_7d"],
+        int_cols=["runs", "lt_hr_bpm", "lt_power_w", "load_7d"],
         dp1_cols=["run_dur_min", "vo2max"],
         dp2_cols=["run_km"],
     )
@@ -647,6 +659,7 @@ def build_running_training_log(df_garmin: pd.DataFrame) -> pd.DataFrame:
         "vo2max": "VO2 Max (ml/kg/min)",
         "lt_pace": "Lactate Threshold Pace (min/km)",
         "lt_hr_bpm": "Lactate Threshold Heart Rate (bpm)",
+        "lt_power_w": "Lactate Threshold Power (W)",
         "load_7d": "Garmin 7-Day Training Load",
         "training_status": "Garmin Training Status",
     }
