@@ -1,0 +1,61 @@
+name: One-Off CSV Cleanup
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Upload cleaned CSVs back to Google Drive (false = dry run + backups only)'
+        required: true
+        type: boolean
+        default: false
+      cutoff_date:
+        description: 'Earliest date (YYYY-MM-DD) to apply 10x LT pace fix'
+        required: true
+        type: string
+        default: '2026-06-01'
+      clear_pending_before:
+        description: 'Clear stuck PENDING cells strictly before this date (YYYY-MM-DD)'
+        required: true
+        type: string
+        default: '2026-12-20'
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy pandas google-api-python-client google-auth
+
+      - name: Run cleanup script
+        env:
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
+          USER1_DRIVE_FOLDER_ID: ${{ secrets.USER1_DRIVE_FOLDER_ID }}
+          USER2_DRIVE_FOLDER_ID: ${{ secrets.USER2_DRIVE_FOLDER_ID }}
+        run: |
+          ARGS="--cutoff-date ${{ inputs.cutoff_date }} --clear-pending-before ${{ inputs.clear_pending_before }}"
+          if [ "${{ inputs.apply }}" = "true" ]; then
+            ARGS="$ARGS --apply"
+          fi
+          python cleanup_historical_csvs.py $ARGS
+
+      - name: Upload local backups as workflow artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: garmin-csv-cleanup-backups
+          path: backup_*.csv
+          if-no-files-found: ignore
