@@ -12,9 +12,15 @@ import pandas as pd
 def parse_to_iso_date(series: pd.Series) -> pd.Series:
     s_str = series.astype(str).str.strip().str.split('T').str[0].str.split(' ').str[0]
     s_dt = pd.to_datetime(s_str, format='%Y-%m-%d', errors='coerce')
-    missing_mask = s_dt.isna() & series.notna() & ~series.astype(str).str.lower().isin(['nan', 'none', '', 'null'])
+    missing_mask = (
+        s_dt.isna()
+        & series.notna()
+        & ~series.astype(str).str.strip().str.lower().isin(['nan', 'none', '', 'null'])
+    )
     if missing_mask.any():
-        s_dt.loc[missing_mask] = pd.to_datetime(series.loc[missing_mask], dayfirst=True, format='mixed', errors='coerce')
+        s_dt.loc[missing_mask] = pd.to_datetime(
+            series.loc[missing_mask], dayfirst=True, format='mixed', errors='coerce'
+        )
     return s_dt.dt.strftime('%Y-%m-%d')
 
 
@@ -36,11 +42,12 @@ def pace_to_seconds(pace_str):
         return np.nan
     try:
         val_str = str(pace_str).strip()
+        if not val_str or val_str.lower() in ('nan', 'none', 'null', 'na', 'pending'):
+            return np.nan
         if ':' in val_str:
             m, s = map(float, val_str.split(':'))
             return m * 60.0 + s
-        else:
-            return float(val_str) * 60.0
+        return float(val_str) * 60.0
     except ValueError:
         return np.nan
 
@@ -131,24 +138,45 @@ def generate_quantified_self_csv(
     df_sleep: pd.DataFrame = None,
     output_path: str = 'aflw_quantified_self.csv',
 ):
-
-    # 1. Process Garmin Daily Data (Deduplicate keeping latest sync)
+    # 1. Process Garmin Daily Data (Strip header whitespace, use column names, deduplicate)
     df_g = df_garmin.copy()
+    df_g.columns = df_g.columns.str.strip()
     date_col_g = next((c for c in ['Date (YYYY-MM-DD)', 'Date'] if c in df_g.columns), df_g.columns[0])
     df_g['Date_YYYY_MM_DD'] = parse_to_iso_date(df_g[date_col_g])
     if date_col_g != 'Date_YYYY_MM_DD':
         df_g = df_g.drop(columns=[date_col_g])
-    if len(df_garmin.columns) > 21:
-        df_g['Daily Max Body Battery (0 - 100)'] = df_garmin.iloc[:, 21]
-    # Column AI is index 34 (0-based)
-    if len(df_garmin.columns) > 34:
-        df_g['Average Overnight RMSSD HRV (ms)'] = df_garmin.iloc[:, 34]
-    elif 'Average Overnight RMSSD HRV (ms)' in df_garmin.columns:
-        df_g['Average Overnight RMSSD HRV (ms)'] = df_garmin['Average Overnight RMSSD HRV (ms)']
+
+    bb_max_col = next(
+        (c for c in ['Daily Max Body Battery (0-100)', 'Daily Max Body Battery (0 - 100)'] if c in df_g.columns),
+        None,
+    )
+    if bb_max_col:
+        df_g['Daily Max Body Battery (0 - 100)'] = df_g[bb_max_col]
+
+    hrv_col = next(
+        (c for c in ['Average Overnight RMSSD HRV (ms)', 'Overnight HRV (ms)'] if c in df_g.columns),
+        None,
+    )
+    if hrv_col:
+        df_g['Average Overnight RMSSD HRV (ms)'] = df_g[hrv_col]
+
+    # Flag incomplete morning rows before numeric coercion strips 'PENDING'
+    pending_check_col = next(
+        (c for c in ['Daily Steps', 'Garmin Average Stress Score (0-100)'] if c in df_g.columns),
+        None,
+    )
+    if pending_check_col:
+        df_g['_is_pending_day'] = (
+            df_g[pending_check_col].astype(str).str.strip().str.upper() == 'PENDING'
+        )
+    else:
+        df_g['_is_pending_day'] = False
+
     df_g = df_g.drop_duplicates(subset=['Date_YYYY_MM_DD'], keep='last')
 
     # 2. Process Garmin Activities Data
     df_a = df_activities.copy()
+    df_a.columns = df_a.columns.str.strip()
     act_date_col = next((c for c in ['Date (YYYY-MM-DD)', 'Date'] if c in df_a.columns), df_a.columns[1])
     df_a['Date_YYYY_MM_DD'] = parse_to_iso_date(df_a[act_date_col])
     df_a['Activity Training Load'] = pd.to_numeric(df_a['Activity Training Load'], errors='coerce')
@@ -157,9 +185,10 @@ def generate_quantified_self_csv(
     df_a_daily = df_a.groupby('Date_YYYY_MM_DD')['Activity Training Load'].sum(min_count=1).reset_index()
     df_a_daily.rename(columns={'Activity Training Load': 'Daily_Activity_Training_Load'}, inplace=True)
 
-    # Process Running-Specific Metrics
-    runs = df_a[df_a['Activity Type'].astype(str).str.lower() == 'running'].copy()
+    # Process Running-Specific Metrics (include trail, treadmill, track, indoor running)
+    runs = df_a[df_a['Activity Type'].astype(str).str.lower().str.contains('run', na=False)].copy()
     if not runs.empty:
+        runs = runs.sort_values('Date_YYYY_MM_DD', ascending=True).reset_index(drop=True)
         runs['Distance (km)'] = pd.to_numeric(runs['Distance (km)'], errors='coerce')
         runs['Duration (min)'] = pd.to_numeric(runs['Duration (min)'], errors='coerce')
         runs['GAP_sec'] = runs['Average Grade Adjusted Pace (min/km)'].apply(pace_to_seconds)
@@ -168,14 +197,13 @@ def generate_quantified_self_csv(
         daily_run_dist = runs.groupby('Date_YYYY_MM_DD')['Distance (km)'].sum(min_count=1).reset_index()
         daily_run_dist.rename(columns={'Distance (km)': 'Daily Running Distance (km)'}, inplace=True)
 
-        def calc_daily_gap(x):
-            mask = x['GAP_sec'].notna() & x['Distance (km)'].notna()
-            total_dist = x.loc[mask, 'Distance (km)'].sum()
-            if total_dist > 0:
-                return x.loc[mask, 'GAP_weight'].sum() / total_dist
-            return np.nan
-
-        daily_gap = runs.groupby('Date_YYYY_MM_DD').apply(calc_daily_gap).reset_index(name='_daily_gap_sec')
+        valid_gap = runs[runs['GAP_sec'].notna() & runs['Distance (km)'].notna() & (runs['Distance (km)'] > 0)]
+        if not valid_gap.empty:
+            gap_sums = valid_gap.groupby('Date_YYYY_MM_DD')[['GAP_weight', 'Distance (km)']].sum().reset_index()
+            gap_sums['_daily_gap_sec'] = gap_sums['GAP_weight'] / gap_sums['Distance (km)']
+            daily_gap = gap_sums[['Date_YYYY_MM_DD', '_daily_gap_sec']]
+        else:
+            daily_gap = pd.DataFrame(columns=['Date_YYYY_MM_DD', '_daily_gap_sec'])
 
         # Extract primary session label from the highest-load run of the day
         highest_load_runs = runs.sort_values('Activity Training Load', ascending=False).drop_duplicates('Date_YYYY_MM_DD').copy()
@@ -188,12 +216,17 @@ def generate_quantified_self_csv(
             )
             run_labels = highest_load_runs[['Date_YYYY_MM_DD', 'Daily Run Training Effect Label']]
         else:
-            run_labels = pd.DataFrame({'Date_YYYY_MM_DD': highest_load_runs['Date_YYYY_MM_DD'], 'Daily Run Training Effect Label': np.nan})
+            run_labels = pd.DataFrame({
+                'Date_YYYY_MM_DD': highest_load_runs['Date_YYYY_MM_DD'],
+                'Daily Run Training Effect Label': np.nan,
+            })
 
+        # Sort chronologically before ffill so VO2 Max carries forward from past dates, not future dates
         vo2_col = 'VO2 Max (ml/kg/min)' if 'VO2 Max (ml/kg/min)' in df_g.columns else next((c for c in df_g.columns if 'VO2 Max' in c), None)
         if vo2_col:
-            vo2_df = df_g[['Date_YYYY_MM_DD', vo2_col]].dropna()
+            vo2_df = df_g[['Date_YYYY_MM_DD', vo2_col]].dropna().sort_values('Date_YYYY_MM_DD', ascending=True)
             runs = pd.merge(runs, vo2_df, on='Date_YYYY_MM_DD', how='left')
+            runs = runs.sort_values('Date_YYYY_MM_DD', ascending=True).reset_index(drop=True)
             runs[vo2_col] = pd.to_numeric(runs[vo2_col], errors='coerce').ffill().bfill()
             runs['Avg Pace (sec/km)'] = runs['Avg Pace (min/km)'].apply(pace_to_seconds)
             runs['Calculated LT Pace (sec/km)'] = (220.0 / runs[vo2_col]) * 60.0
@@ -207,11 +240,14 @@ def generate_quantified_self_csv(
             labels = pd.Series('UNKNOWN', index=runs.index)
 
         easy_labels = {'AEROBIC_BASE', 'BASE', 'RECOVERY', 'LOW_AEROBIC', 'NO_BENEFIT', 'NONE'}
-        hard_labels = {'TEMPO', 'LACTATE_THRESHOLD', 'THRESHOLD', 'VO2MAX', 'VO2_MAX', 'ANAERII_CAPACITY', 'ANAEROBIC_CAPACITY', 'ANAERIC', 'SPEED', 'SPRINT', 'HIGH_AEROBIC'}
+        hard_labels = {
+            'TEMPO', 'LACTATE_THRESHOLD', 'THRESHOLD', 'VO2MAX', 'VO2_MAX',
+            'ANAEROBIC_CAPACITY', 'ANAEROBIC', 'SPEED', 'SPRINT', 'HIGH_AEROBIC',
+        }
 
         runs['Is Easy'] = np.where(
             labels.isin(easy_labels), True,
-            np.where(labels.isin(hard_labels), False, fallback_is_easy)
+            np.where(labels.isin(hard_labels), False, fallback_is_easy),
         )
 
         runs['Easy Duration'] = np.where(runs['Is Easy'], runs['Duration (min)'], 0)
@@ -232,6 +268,7 @@ def generate_quantified_self_csv(
 
     # 3. Process Withings Data
     df_w = df_withings.copy()
+    df_w.columns = df_w.columns.str.strip()
     date_col_w = next((c for c in ['date', 'Date', 'Date (YYYY-MM-DD)'] if c in df_w.columns), df_w.columns[0])
     df_w['Date_YYYY_MM_DD'] = parse_to_iso_date(df_w[date_col_w])
 
@@ -260,18 +297,24 @@ def generate_quantified_self_csv(
     df_med = df_medical.copy()
     df_med['Date_YYYY_MM_DD'] = parse_to_iso_date(df_med.iloc[:, 0])
     sig_col = df_med.iloc[:, 3]
-    is_significant = (pd.to_numeric(sig_col, errors='coerce') == 1) | (sig_col.astype(str).str.strip().str.lower().isin(['1', '1.0', 'true']))
+    is_significant = (
+        (pd.to_numeric(sig_col, errors='coerce') == 1)
+        | (sig_col.astype(str).str.strip().str.lower().isin(['1', '1.0', 'true']))
+    )
     df_med_filtered = df_med[is_significant].copy()
 
     if not df_med_filtered.empty:
         df_med_filtered['Medical_Notes'] = df_med_filtered.iloc[:, 4].astype(str).str.strip()
-        df_med_filtered = df_med_filtered[~df_med_filtered['Medical_Notes'].str.lower().isin(['nan', 'none', '', 'null'])]
+        df_med_filtered = df_med_filtered[
+            ~df_med_filtered['Medical_Notes'].str.lower().isin(['nan', 'none', '', 'null'])
+        ]
         df_m_daily = df_med_filtered.groupby('Date_YYYY_MM_DD')['Medical_Notes'].apply(lambda x: ' | '.join(x)).reset_index()
     else:
         df_m_daily = pd.DataFrame(columns=['Date_YYYY_MM_DD', 'Medical_Notes'])
 
     # 5. Process Home Assistant Zone Data
     df_z = df_zones.copy()
+    df_z.columns = df_z.columns.str.strip()
     zone_date_col = next((c for c in ['Date', 'date', 'Date (YYYY-MM-DD)'] if c in df_z.columns), df_z.columns[0])
     df_z['Date_YYYY_MM_DD'] = parse_to_iso_date(df_z[zone_date_col])
     if 'Time in Work Zone (hours)' in df_z.columns:
@@ -296,23 +339,39 @@ def generate_quantified_self_csv(
     df['_sort_date'] = pd.to_datetime(df['Date_YYYY_MM_DD'])
     df = df.sort_values('_sort_date').reset_index(drop=True)
     df = df.drop_duplicates(subset=['Date_YYYY_MM_DD'], keep='last').reset_index(drop=True)
+    df['_is_pending_day'] = df['_is_pending_day'].fillna(False).astype(bool)
 
     # Derive explicit Day of Week to prevent LLM calendar arithmetic hallucinations
     df['Day of Week (Mon-Sun)'] = df['_sort_date'].dt.strftime('%a')
 
     # 7. EWMA, Rolling, and Derived Calculations (Chronologically ascending on full history)
-    df['Daily_Activity_Training_Load'] = pd.to_numeric(df['Daily_Activity_Training_Load'], errors='coerce').fillna(0)
+    raw_load = pd.to_numeric(df['Daily_Activity_Training_Load'], errors='coerce')
+    df['Daily_Activity_Training_Load'] = raw_load.fillna(0)
     df['Daily Activity Training Load (load)'] = df['Daily_Activity_Training_Load']
-    df['Chronic Training Load - CTL - 28d Span / 9.7d Half-Life EWMA (load)'] = df['Daily_Activity_Training_Load'].ewm(span=28, adjust=False).mean()
-    df['ATL_7d'] = df['Daily_Activity_Training_Load'].ewm(span=7, adjust=False).mean()
-    df['Acute-to-Chronic Workload Ratio - ACWR (ratio)'] = df['ATL_7d'] / df['Chronic Training Load - CTL - 28d Span / 9.7d Half-Life EWMA (load)']
+
+    ctl = df['Daily_Activity_Training_Load'].ewm(span=28, adjust=False).mean()
+    atl = df['Daily_Activity_Training_Load'].ewm(span=7, adjust=False).mean()
+    df['Chronic Training Load - CTL - 28d Span / 9.7d Half-Life EWMA (load)'] = ctl
+    df['ATL_7d'] = atl
+    df['Acute-to-Chronic Workload Ratio - ACWR (ratio)'] = np.where(ctl > 0, atl / ctl, np.nan)
+
+    # Mask incomplete morning training load metrics if no activity has been logged yet today
+    incomplete_no_load = df['_is_pending_day'] & raw_load.isna()
+    if incomplete_no_load.any():
+        df.loc[incomplete_no_load, 'Daily Activity Training Load (load)'] = np.nan
+        df.loc[incomplete_no_load, 'Chronic Training Load - CTL - 28d Span / 9.7d Half-Life EWMA (load)'] = np.nan
+        df.loc[incomplete_no_load, 'Acute-to-Chronic Workload Ratio - ACWR (ratio)'] = np.nan
 
     if 'Easy Duration' in df.columns and 'Total Duration' in df.columns:
         df['Easy Duration'] = pd.to_numeric(df['Easy Duration'], errors='coerce').fillna(0)
         df['Total Duration'] = pd.to_numeric(df['Total Duration'], errors='coerce').fillna(0)
         df['Rolling 28d Easy Minutes'] = df.rolling('28D', on='_sort_date')['Easy Duration'].sum()
         df['Rolling 28d Total Minutes'] = df.rolling('28D', on='_sort_date')['Total Duration'].sum()
-        df['Easy Running Duration - 28d Rolling (%)'] = (df['Rolling 28d Easy Minutes'] / df['Rolling 28d Total Minutes']) * 100
+        df['Easy Running Duration - 28d Rolling (%)'] = np.where(
+            df['Rolling 28d Total Minutes'] > 0,
+            (df['Rolling 28d Easy Minutes'] / df['Rolling 28d Total Minutes']) * 100.0,
+            np.nan,
+        )
 
     if 'Sleep Start Time' in df.columns:
         raw_dec = df['Sleep Start Time'].apply(time_to_decimal)
@@ -322,13 +381,11 @@ def generate_quantified_self_csv(
         sleep_need = pd.to_numeric(df['Sleep Need (min)'], errors='coerce')
         sleep_len = pd.to_numeric(df['Sleep Length (min)'], errors='coerce')
 
-        # Change 2: Diminishing returns on surplus sleep
         daily_sleep_inputs = [
             calculate_diminishing_sleep_input(n, l)
             for n, l in zip(sleep_need, sleep_len)
         ]
 
-        # Changes 1 & 3: Calendar-aware delta_t decay & Dual-pool architecture (Acute 4d / Chronic 14d)
         df['Sleep Deficit vs Garmin Sleep Need - 4d Span / 1.4d Half-Life EWMA (min)'] = (
             compute_calendar_aware_sleep_ewma(df['_sort_date'], daily_sleep_inputs, span=4.0)
         )
@@ -337,14 +394,19 @@ def generate_quantified_self_csv(
         )
 
     # Z-scores computed against backward-shifted 60d baseline
-    hrv_source_col = 'Average Overnight RMSSD HRV (ms)' if 'Average Overnight RMSSD HRV (ms)' in df.columns else ('Overnight HRV (ms)' if 'Overnight HRV (ms)' in df.columns else None)
+    hrv_source_col = (
+        'Average Overnight RMSSD HRV (ms)'
+        if 'Average Overnight RMSSD HRV (ms)' in df.columns
+        else ('Overnight HRV (ms)' if 'Overnight HRV (ms)' in df.columns else None)
+    )
     if hrv_source_col:
         hrv_series = pd.to_numeric(df[hrv_source_col], errors='coerce')
         shifted_hrv = hrv_series.shift(7)
         hrv_mean = shifted_hrv.rolling(60, min_periods=30).mean()
         hrv_std = shifted_hrv.rolling(60, min_periods=30).std()
-        daily_hrv_z = (hrv_series - hrv_mean) / hrv_std
-        df['HRV RMSSD Z-Score (60d baseline) (SD)'] = daily_hrv_z
+        df['HRV RMSSD Z-Score (60d baseline) (SD)'] = np.where(
+            hrv_std > 0, (hrv_series - hrv_mean) / hrv_std, np.nan
+        )
 
     # Time-aware 7-calendar-day rolling averages for body composition and arterial stiffness
     if 'Daily_Morning_Weight_kg' in df.columns:
@@ -374,13 +436,12 @@ def generate_quantified_self_csv(
         'Garmin Daily Moderate Intensity Minutes (min)': 'Garmin Daily Moderate Intensity - LTHR-Calibrated Zone 2/3 Time (min)',
         'Daily Vigorous Intensity Minutes': 'Garmin Daily Vigorous Intensity - LTHR-Calibrated Zone 4/5 Time (min)',
         'Daily Vigorous Intensity (min)': 'Garmin Daily Vigorous Intensity - LTHR-Calibrated Zone 4/5 Time (min)',
-        'Garmin Daily Vigorous Intensity Minutes (min)': 'Garmin Daily Vigorous Intensity - LTHR-Calibrated Zone 4/5 Time (min)'
+        'Garmin Daily Vigorous Intensity Minutes (min)': 'Garmin Daily Vigorous Intensity - LTHR-Calibrated Zone 4/5 Time (min)',
     }
     df.rename(columns=rename_map, inplace=True)
 
-    for p_col in ['Lactate Threshold Pace (sec/km)']:
-        if p_col in df.columns:
-            df[p_col] = df[p_col].apply(pace_to_seconds)
+    if 'Lactate Threshold Pace (sec/km)' in df.columns:
+        df['Lactate Threshold Pace (sec/km)'] = df['Lactate Threshold Pace (sec/km)'].apply(pace_to_seconds)
 
     if '_daily_gap_sec' in df.columns:
         gap_sec = df['_daily_gap_sec']
@@ -429,7 +490,7 @@ def generate_quantified_self_csv(
         'Withings Pulse Wave Velocity - 7d Avg (m/s)',
         'Systolic Blood Pressure (mmHg)',
         'Diastolic Blood Pressure (mmHg)',
-        'Medical Note'
+        'Medical Note',
     ]
 
     for col in target_columns:
@@ -446,7 +507,7 @@ def generate_quantified_self_csv(
         'Garmin Waking Average Stress Score (raw 0-100)',
         'Overnight Respiration Rate (breaths/min)',
         'VO2 Max (ml/kg/min)',
-        'Easy Running Duration - 28d Rolling (%)'
+        'Easy Running Duration - 28d Rolling (%)',
     ]
     float_2dp = [
         'Weight - Morning 7d Avg (kg)',
@@ -459,7 +520,7 @@ def generate_quantified_self_csv(
         'Daily Running Distance (km)',
         'Average Grade Adjusted Speed - GAS (m/s)',
         'Body Fat - US Army Calibrated 7d Avg (%)',
-        'Withings Pulse Wave Velocity - 7d Avg (m/s)'
+        'Withings Pulse Wave Velocity - 7d Avg (m/s)',
     ]
     int_cols = [
         'Sleep Length (min)',
@@ -472,7 +533,7 @@ def generate_quantified_self_csv(
         'Daily Activity Training Load (load)',
         'Systolic Blood Pressure (mmHg)',
         'Diastolic Blood Pressure (mmHg)',
-        'Lactate Threshold Pace (sec/km)'
+        'Lactate Threshold Pace (sec/km)',
     ]
 
     for col in float_1dp:
@@ -493,7 +554,7 @@ def generate_quantified_self_csv(
 def get_file_id(service, filename, folder_id):
     safe_filename = filename.replace("'", "\\'")
     query = f"name='{safe_filename}' and '{folder_id}' in parents and trashed=false"
-    results = service.files().list(q=query, fields='files(id, name)').execute()
+    results = service.files().list(q=query, fields='files(id, name)').execute(num_retries=5)
     items = results.get('files', [])
     return items[0]['id'] if items else None
 
@@ -548,16 +609,16 @@ if __name__ == '__main__':
 
     for name, f_id in zip(
         [GARMIN_FILENAME, ACTIVITIES_FILENAME, WITHINGS_FILENAME, MEDICAL_FILENAME],
-        [garmin_file_id, activities_file_id, withings_file_id, medical_file_id]
+        [garmin_file_id, activities_file_id, withings_file_id, medical_file_id],
     ):
         if not f_id:
             raise FileNotFoundError(f"Could not find '{name}' in Drive.")
 
     print('Downloading raw data from Google Drive and Home Assistant...')
-    df_garmin_raw = pd.read_csv(download_drive_file(drive_service, garmin_file_id))
-    df_activities_raw = pd.read_csv(download_drive_file(drive_service, activities_file_id))
-    df_withings_raw = pd.read_csv(download_drive_file(drive_service, withings_file_id))
-    df_medical_raw = pd.read_csv(download_drive_file(drive_service, medical_file_id))
+    df_garmin_raw = pd.read_csv(download_drive_file(drive_service, garmin_file_id), low_memory=False)
+    df_activities_raw = pd.read_csv(download_drive_file(drive_service, activities_file_id), low_memory=False)
+    df_withings_raw = pd.read_csv(download_drive_file(drive_service, withings_file_id), low_memory=False)
+    df_medical_raw = pd.read_csv(download_drive_file(drive_service, medical_file_id), low_memory=False)
 
     try:
         df_zones_raw = pd.read_csv(ZONES_URL, on_bad_lines='skip')
